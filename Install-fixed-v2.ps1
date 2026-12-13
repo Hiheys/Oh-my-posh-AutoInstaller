@@ -1,19 +1,30 @@
 
 #requires -Version 5.1
+
 <#
-    Oh My Posh AutoInstaller
-    Windows PowerShell 5.1 / PowerShell 7+
-    
+    OH MY POSH AUTOINSTALLER
+    Version: 3.1.0
+
+    Supported:
+      - Windows PowerShell 5.1
+      - PowerShell 7+
+
     Features:
-    - Automatic PowerShell 7 installation and relaunch
-    - Automatic Oh My Posh installation
-    - Automatic Terminal-Icons installation and validation
-    - Automatic theme download
-    - Safe PowerShell profile configuration
-    - Backup of existing profile
-    - Removal of old broken Terminal-Icons lazy loader
-    - Installation verification
+      - Automatic PowerShell 7 installation
+      - Automatic restart and continuation in PowerShell 7
+      - Automatic Oh My Posh installation using WinGet
+      - Terminal-Icons installation and import verification
+      - Theme download and JSON validation
+      - Safe PowerShell profile modification
+      - Profile and broken module backups
+      - Removal of previous broken lazy-loader configuration
+      - Final installation verification
 #>
+
+param(
+    [ValidateSet('pl', 'en')]
+    [string]$Language
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -21,253 +32,38 @@ $ErrorActionPreference = 'Stop'
 # CONFIGURATION
 # ============================================================
 
-$ScriptVersion = '3.0.0'
+$ScriptVersion = '3.1.0'
 
 $ThemeName = 'jandedobbeleer.omp.json'
 
 $ThemeUrl = 'https://raw.githubusercontent.com/JanDeDobbeleer/oh-my-posh/main/themes/jandedobbeleer.omp.json'
 
-$PowerShellReleaseApi = 'https://api.github.com/repos/PowerShell/PowerShell/releases/latest'
+$ReleaseApi = 'https://api.github.com/repos/PowerShell/PowerShell/releases/latest'
 
 $InstallerUrl = 'https://raw.githubusercontent.com/Hiheys/Oh-my-posh-AutoInstaller/main/Install.ps1'
+
+$ThemeDirectory = Join-Path $HOME 'Documents\PowerShell\PoshThemes'
+
+$ThemePath = Join-Path $ThemeDirectory $ThemeName
 
 $ModuleName = 'Terminal-Icons'
 
 $ProfilePath = $PROFILE
 
-$BaseDirectory = Join-Path $HOME 'Documents\PowerShell'
-
-$ThemeDirectory = Join-Path $BaseDirectory 'PoshThemes'
-
-$ThemePath = Join-Path $ThemeDirectory $ThemeName
-
 $StartMarker = '# >>> OMP-AUTOINSTALLER START >>>'
-
 $EndMarker = '# <<< OMP-AUTOINSTALLER END <<<'
 
 # ============================================================
-# UI
+# TLS
 # ============================================================
 
-function Write-Title {
-    param([string]$Message)
-
-    Write-Host ''
-    Write-Host '====================================================' -ForegroundColor DarkCyan
-    Write-Host " $Message" -ForegroundColor Cyan
-    Write-Host '====================================================' -ForegroundColor DarkCyan
-    Write-Host ''
+try {
+    [Net.ServicePointManager]::SecurityProtocol = `
+        [Net.ServicePointManager]::SecurityProtocol -bor `
+        [Net.SecurityProtocolType]::Tls12
 }
-
-function Write-Step {
-    param([string]$Message)
-
-    Write-Host '[INFO] ' -ForegroundColor Cyan -NoNewline
-    Write-Host $Message
-}
-
-function Write-Success {
-    param([string]$Message)
-
-    Write-Host '[OK]   ' -ForegroundColor Green -NoNewline
-    Write-Host $Message
-}
-
-function Write-WarningMessage {
-    param([string]$Message)
-
-    Write-Host '[WARN] ' -ForegroundColor Yellow -NoNewline
-    Write-Host $Message
-}
-
-function Write-Failure {
-    param([string]$Message)
-
-    Write-Host '[ERROR] ' -ForegroundColor Red -NoNewline
-    Write-Host $Message
-}
-
-function Pause-Installer {
-    Write-Host ''
-    Read-Host 'Nacisnij Enter, aby zakonczyc'
-}
-
-# ============================================================
-# ADMINISTRATOR
-# ============================================================
-
-function Test-Administrator {
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-
-    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
-
-    return $principal.IsInRole(
-        [Security.Principal.WindowsBuiltInRole]::Administrator
-    )
-}
-
-# ============================================================
-# POWERSHELL 7 BOOTSTRAP
-# ============================================================
-
-function Get-PowerShellArchitecture {
-
-    if (
-        $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64' -or
-        $env:PROCESSOR_ARCHITECTURE -eq 'ARM64'
-    ) {
-        return 'win-arm64'
-    }
-
-    if ([Environment]::Is64BitOperatingSystem) {
-        return 'win-x64'
-    }
-
-    return 'win-x86'
-}
-
-function Find-PowerShell7 {
-
-    $Candidates = @(
-        "$env:ProgramFiles\PowerShell\7\pwsh.exe",
-        "${env:ProgramFiles(x86)}\PowerShell\7\pwsh.exe",
-        "$env:LOCALAPPDATA\Programs\PowerShell\7\pwsh.exe"
-    )
-
-    foreach ($Candidate in $Candidates) {
-
-        if (
-            $Candidate -and
-            (Test-Path -LiteralPath $Candidate)
-        ) {
-            return $Candidate
-        }
-    }
-
-    $Command = Get-Command pwsh.exe -ErrorAction SilentlyContinue
-
-    if ($Command) {
-        return $Command.Source
-    }
-
-    return $null
-}
-
-function Install-PowerShell7 {
-
-    Write-Title 'POWERHELL 7 INSTALLATION'
-
-    Write-Step 'Detecting system architecture...'
-
-    $Architecture = Get-PowerShellArchitecture
-
-    Write-Success "Architecture: $Architecture"
-
-    Write-Step 'Checking latest stable PowerShell release...'
-
-    $Release = Invoke-RestMethod `
-        -Uri $PowerShellReleaseApi `
-        -Headers @{
-            'User-Agent' = 'OhMyPosh-AutoInstaller'
-        }
-
-    $Version = $Release.tag_name.TrimStart('v')
-
-    $Asset = $Release.assets |
-        Where-Object {
-            $_.name -match "-$Architecture\.msi$"
-        } |
-        Select-Object -First 1
-
-    if (-not $Asset) {
-        throw "Could not find PowerShell MSI for $Architecture."
-    }
-
-    $MsiPath = Join-Path $env:TEMP "PowerShell-$Version-$Architecture.msi"
-
-    Write-Step "Downloading PowerShell $Version..."
-
-    Invoke-WebRequest `
-        -Uri $Asset.browser_download_url `
-        -OutFile $MsiPath `
-        -UseBasicParsing
-
-    if (-not (Test-Path $MsiPath)) {
-        throw 'PowerShell installer download failed.'
-    }
-
-    Write-Step 'Installing PowerShell 7...'
-
-    $MsiArguments = "/i `"$MsiPath`" /qn /norestart ADD_PATH=1 REGISTER_MANIFEST=1"
-
-    $Process = Start-Process `
-        -FilePath "$env:SystemRoot\System32\msiexec.exe" `
-        -ArgumentList $MsiArguments `
-        -Verb RunAs `
-        -Wait `
-        -PassThru
-
-    if ($Process.ExitCode -notin @(0, 3010)) {
-        throw "PowerShell installation failed. MSI exit code: $($Process.ExitCode)"
-    }
-
-    Write-Success "PowerShell $Version installed."
-
-    Remove-Item $MsiPath -Force -ErrorAction SilentlyContinue
-
-    $PwshPath = Find-PowerShell7
-
-    if (-not $PwshPath) {
-        throw 'PowerShell 7 was installed but pwsh.exe could not be found.'
-    }
-
-    return $PwshPath
-}
-
-function Restart-InPowerShell7 {
-
-    Write-Step 'Preparing automatic continuation...'
-
-    $PwshPath = Find-PowerShell7
-
-    if (-not $PwshPath) {
-        $PwshPath = Install-PowerShell7
-    }
-
-    $RestartScript = Join-Path $env:TEMP 'OMP-AutoInstaller-Resume.ps1'
-
-    if (
-        $PSCommandPath -and
-        (Test-Path -LiteralPath $PSCommandPath)
-    ) {
-        Copy-Item -LiteralPath $PSCommandPath -Destination $RestartScript -Force
-    }
-    else {
-        Write-Step 'Downloading installer for the new PowerShell process...'
-
-        Invoke-WebRequest `
-            -Uri $InstallerUrl `
-            -OutFile $RestartScript `
-            -UseBasicParsing
-    }
-
-    Write-Success 'Starting PowerShell 7 and resuming installation.'
-
-    $Arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$RestartScript`""
-
-    $Process = Start-Process `
-        -FilePath $PwshPath `
-        -ArgumentList $Arguments `
-        -Wait `
-        -PassThru
-
-    if ($Process.ExitCode -ne 0) {
-        throw "Resumed installer returned exit code $($Process.ExitCode)."
-    }
-
-    Remove-Item $RestartScript -Force -ErrorAction SilentlyContinue
-
-    exit 0
+catch {
+    # PowerShell 7 may use a different networking stack.
 }
 
 # ============================================================
@@ -290,122 +86,483 @@ function Select-Language {
     return 'pl'
 }
 
-function Get-Text {
-
-    param(
-        [string]$Key
-    )
-
-    $Texts = @{
-        pl = @{
-            Title = 'INSTALATOR OH MY POSH'
-            Checking = 'Sprawdzanie wymagan...'
-            PS7 = 'PowerShell 7 jest juz dostepny.'
-            OMP = 'Sprawdzanie Oh My Posh...'
-            OMPInstall = 'Instalowanie Oh My Posh przez WinGet...'
-            OMPDone = 'Oh My Posh jest zainstalowany.'
-            Module = 'Sprawdzanie Terminal-Icons...'
-            ModuleInstall = 'Instalowanie Terminal-Icons...'
-            ModuleDone = 'Terminal-Icons zostal poprawnie zaladowany.'
-            Theme = 'Pobieranie motywu...'
-            Profile = 'Konfigurowanie profilu PowerShell...'
-            Backup = 'Utworzono kopie zapasowa profilu.'
-            Done = 'Instalacja zakonczona pomyslnie!'
-            Error = 'Wystapil blad instalatora.'
-        }
-
-        en = @{
-            Title = 'OH MY POSH INSTALLER'
-            Checking = 'Checking requirements...'
-            PS7 = 'PowerShell 7 is available.'
-            OMP = 'Checking Oh My Posh...'
-            OMPInstall = 'Installing Oh My Posh using WinGet...'
-            OMPDone = 'Oh My Posh is installed.'
-            Module = 'Checking Terminal-Icons...'
-            ModuleInstall = 'Installing Terminal-Icons...'
-            ModuleDone = 'Terminal-Icons imported successfully.'
-            Theme = 'Downloading theme...'
-            Profile = 'Configuring PowerShell profile...'
-            Backup = 'Profile backup created.'
-            Done = 'Installation completed successfully!'
-            Error = 'Installer encountered an error.'
-        }
-    }
-
-    return $Texts[$script:Language][$Key]
+if (-not $Language) {
+    $Language = Select-Language
 }
 
 # ============================================================
-# NETWORK
+# MESSAGES
 # ============================================================
 
-function Test-InternetConnection {
+$Messages = @{
+    pl = @{
+        Title = 'INSTALATOR OH MY POSH'
+        Version = 'Wersja instalatora'
+        Checking = 'Sprawdzanie wymagan systemowych...'
+        Internet = 'Sprawdzanie polaczenia internetowego...'
+        InternetOK = 'Polaczenie internetowe dziala.'
+        InternetError = 'Brak polaczenia internetowego.'
+        OldPS = 'Wykryto Windows PowerShell 5.1 lub starszy.'
+        DownloadPS = 'Pobieranie najnowszego PowerShell 7...'
+        InstallPS = 'Instalowanie PowerShell 7...'
+        RestartPS = 'Uruchamianie PowerShell 7 i automatyczne wznawianie instalacji...'
+        PSOK = 'PowerShell 7 jest gotowy.'
+        OMP = 'Sprawdzanie Oh My Posh...'
+        OMPInstall = 'Instalowanie Oh My Posh przez WinGet...'
+        OMPOK = 'Oh My Posh jest zainstalowany.'
+        Module = 'Sprawdzanie Terminal-Icons...'
+        ModuleInstall = 'Instalowanie Terminal-Icons...'
+        ModuleOK = 'Terminal-Icons zostal poprawnie zaladowany.'
+        Theme = 'Pobieranie motywu...'
+        ThemeOK = 'Motyw zostal pobrany i sprawdzony.'
+        Profile = 'Konfigurowanie profilu PowerShell...'
+        Backup = 'Utworzono kopie zapasowa profilu.'
+        ProfileOK = 'Profil zostal skonfigurowany.'
+        Verify = 'Weryfikacja instalacji...'
+        Done = 'INSTALACJA ZAKONCZONA POMYSLNIE'
+        Error = 'WYSTAPIL BLAD INSTALATORA'
+        RestartTerminal = 'Uruchom ponownie terminal, aby zaladowac konfiguracje.'
+        PressEnter = 'Nacisnij Enter, aby zakonczyc'
+    }
 
-    Write-Step 'Checking internet connection...'
+    en = @{
+        Title = 'OH MY POSH INSTALLER'
+        Version = 'Installer version'
+        Checking = 'Checking system requirements...'
+        Internet = 'Checking internet connection...'
+        InternetOK = 'Internet connection available.'
+        InternetError = 'No internet connection.'
+        OldPS = 'Windows PowerShell 5.1 or older detected.'
+        DownloadPS = 'Downloading latest PowerShell 7...'
+        InstallPS = 'Installing PowerShell 7...'
+        RestartPS = 'Starting PowerShell 7 and automatically resuming installation...'
+        PSOK = 'PowerShell 7 is ready.'
+        OMP = 'Checking Oh My Posh...'
+        OMPInstall = 'Installing Oh My Posh using WinGet...'
+        OMPOK = 'Oh My Posh is installed.'
+        Module = 'Checking Terminal-Icons...'
+        ModuleInstall = 'Installing Terminal-Icons...'
+        ModuleOK = 'Terminal-Icons imported successfully.'
+        Theme = 'Downloading theme...'
+        ThemeOK = 'Theme downloaded and validated.'
+        Profile = 'Configuring PowerShell profile...'
+        Backup = 'Profile backup created.'
+        ProfileOK = 'Profile configured.'
+        Verify = 'Verifying installation...'
+        Done = 'INSTALLATION COMPLETED SUCCESSFULLY'
+        Error = 'INSTALLER ERROR'
+        RestartTerminal = 'Restart the terminal to load the configuration.'
+        PressEnter = 'Press Enter to exit'
+    }
+}
+
+function Get-Message {
+    param([string]$Key)
+    return $Messages[$Language][$Key]
+}
+
+# ============================================================
+# CONSOLE
+# ============================================================
+
+function Write-Title {
+    param([string]$Text)
+
+    Write-Host ''
+    Write-Host '============================================================' -ForegroundColor DarkCyan
+    Write-Host " $Text" -ForegroundColor Cyan
+    Write-Host '============================================================' -ForegroundColor DarkCyan
+    Write-Host ''
+}
+
+function Write-Step {
+    param([string]$Text)
+
+    Write-Host '[INFO] ' -ForegroundColor Cyan -NoNewline
+    Write-Host $Text
+}
+
+function Write-OK {
+    param([string]$Text)
+
+    Write-Host '[ OK ] ' -ForegroundColor Green -NoNewline
+    Write-Host $Text
+}
+
+function Write-Warn {
+    param([string]$Text)
+
+    Write-Host '[WARN] ' -ForegroundColor Yellow -NoNewline
+    Write-Host $Text
+}
+
+function Write-Err {
+    param([string]$Text)
+
+    Write-Host '[ERROR] ' -ForegroundColor Red -NoNewline
+    Write-Host $Text
+}
+
+function Pause-Installer {
+    Write-Host ''
+    Read-Host (Get-Message 'PressEnter') | Out-Null
+}
+
+# ============================================================
+# ADMINISTRATOR
+# ============================================================
+
+function Test-Administrator {
+
+    $Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+
+    $Principal = New-Object Security.Principal.WindowsPrincipal($Identity)
+
+    return $Principal.IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+}
+
+# ============================================================
+# INTERNET
+# ============================================================
+
+function Test-Internet {
+
+    Write-Step (Get-Message 'Internet')
 
     try {
-        $null = Invoke-WebRequest `
-            -Uri 'https://www.microsoft.com' `
-            -Method Head `
-            -TimeoutSec 15 `
+        $Response = Invoke-WebRequest `
+            -Uri 'https://api.github.com' `
+            -Method Get `
+            -TimeoutSec 20 `
             -UseBasicParsing
 
-        Write-Success 'Internet connection available.'
-        return $true
+        if ($Response.StatusCode -ge 200 -and $Response.StatusCode -lt 400) {
+            Write-OK (Get-Message 'InternetOK')
+            return $true
+        }
     }
     catch {
-        Write-Failure 'No internet connection.'
+        Write-Err (Get-Message 'InternetError')
+        Write-Err $_.Exception.Message
         return $false
     }
+
+    return $false
 }
 
 # ============================================================
-# WINGET
+# POWERSHELL ARCHITECTURE
 # ============================================================
+
+function Get-PowerShellArchitecture {
+
+    $Architecture = $env:PROCESSOR_ARCHITEW6432
+
+    if (-not $Architecture) {
+        $Architecture = $env:PROCESSOR_ARCHITECTURE
+    }
+
+    switch -Regex ($Architecture) {
+        '^ARM64$' {
+            return 'win-arm64'
+        }
+
+        '^AMD64$' {
+            return 'win-x64'
+        }
+
+        '^x86$' {
+            return 'win-x86'
+        }
+    }
+
+    if ([Environment]::Is64BitOperatingSystem) {
+        return 'win-x64'
+    }
+
+    return 'win-x86'
+}
+
+# ============================================================
+# FIND POWERSHELL 7
+# ============================================================
+
+function Find-PowerShell7 {
+
+    $Candidates = @(
+        "$env:ProgramFiles\PowerShell\7\pwsh.exe",
+        "${env:ProgramFiles(x86)}\PowerShell\7\pwsh.exe",
+        "$env:LOCALAPPDATA\Programs\PowerShell\7\pwsh.exe"
+    )
+
+    foreach ($Candidate in $Candidates) {
+
+        if (
+            -not [string]::IsNullOrWhiteSpace($Candidate) -and
+            (Test-Path -LiteralPath $Candidate)
+        ) {
+            return $Candidate
+        }
+    }
+
+    $Command = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+
+    if ($Command) {
+        return $Command.Source
+    }
+
+    return $null
+}
+
+# ============================================================
+# DOWNLOAD POWERSHELL MSI
+# ============================================================
+
+function Install-PowerShell7 {
+
+    Write-Title 'POWERSHELL 7 BOOTSTRAP'
+
+    $Architecture = Get-PowerShellArchitecture
+
+    Write-OK "Architecture: $Architecture"
+
+    Write-Step (Get-Message 'DownloadPS')
+
+    $Headers = @{
+        'User-Agent' = 'OhMyPosh-AutoInstaller'
+        'Accept' = 'application/vnd.github+json'
+    }
+
+    $Release = Invoke-RestMethod `
+        -Uri $ReleaseApi `
+        -Headers $Headers `
+        -TimeoutSec 30
+
+    if (-not $Release.tag_name) {
+        throw 'GitHub API did not return a release version.'
+    }
+
+    $Version = $Release.tag_name -replace '^v', ''
+
+    $MsiName = "PowerShell-$Version-$Architecture.msi"
+
+    $MsiUrl = $null
+
+    # First: find exact MSI in GitHub release assets.
+    if ($Release.assets) {
+
+        $Asset = $Release.assets |
+            Where-Object {
+                $_.name -ieq $MsiName
+            } |
+            Select-Object -First 1
+
+        if ($Asset) {
+            $MsiUrl = $Asset.browser_download_url
+        }
+    }
+
+    # Second: construct official download URL.
+    if (-not $MsiUrl) {
+
+        $MsiUrl = "https://github.com/PowerShell/PowerShell/releases/download/v$Version/$MsiName"
+
+        Write-Warn 'Exact MSI asset not found in API response. Trying direct release URL.'
+    }
+
+    $MsiPath = Join-Path $env:TEMP $MsiName
+
+    if (Test-Path $MsiPath) {
+        Remove-Item $MsiPath -Force
+    }
+
+    Write-Step "Downloading: $MsiName"
+
+    Write-Host "URL: $MsiUrl" -ForegroundColor DarkGray
+
+    try {
+        Invoke-WebRequest `
+            -Uri $MsiUrl `
+            -OutFile $MsiPath `
+            -UseBasicParsing `
+            -TimeoutSec 300
+    }
+    catch {
+        throw "PowerShell MSI download failed. URL: $MsiUrl. Details: $($_.Exception.Message)"
+    }
+
+    if (-not (Test-Path $MsiPath)) {
+        throw 'Downloaded MSI file does not exist.'
+    }
+
+    $File = Get-Item $MsiPath
+
+    if ($File.Length -lt 1MB) {
+        throw "Downloaded MSI is too small: $($File.Length) bytes."
+    }
+
+    # Verify file signature.
+    $Signature = Get-AuthenticodeSignature -FilePath $MsiPath
+
+    if ($Signature.Status -ne 'Valid') {
+        throw "PowerShell MSI signature verification failed: $($Signature.Status)"
+    }
+
+    if ($Signature.SignerCertificate.Subject -notmatch 'Microsoft') {
+        throw 'Downloaded MSI is not signed by Microsoft.'
+    }
+
+    Write-OK "Downloaded and verified PowerShell $Version MSI."
+
+    Write-Step (Get-Message 'InstallPS')
+
+    $MsiArguments = "/i `"$MsiPath`" /qn /norestart ADD_PATH=1 REGISTER_MANIFEST=1"
+
+    $Process = Start-Process `
+        -FilePath "$env:SystemRoot\System32\msiexec.exe" `
+        -ArgumentList $MsiArguments `
+        -Verb RunAs `
+        -Wait `
+        -PassThru
+
+    if ($Process.ExitCode -notin @(0, 3010)) {
+        throw "PowerShell MSI installation failed. Exit code: $($Process.ExitCode)"
+    }
+
+    Remove-Item $MsiPath -Force -ErrorAction SilentlyContinue
+
+    $PwshPath = Find-PowerShell7
+
+    if (-not $PwshPath) {
+        throw 'PowerShell 7 installation completed but pwsh.exe could not be found.'
+    }
+
+    $InstalledVersion = & $PwshPath -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+
+    Write-OK "PowerShell $InstalledVersion installed."
+    
+    return $PwshPath
+}
+
+# ============================================================
+# AUTOMATIC RESTART AND CONTINUATION
+# ============================================================
+
+function Restart-InPowerShell7 {
+
+    $PwshPath = Find-PowerShell7
+
+    if (-not $PwshPath) {
+        throw 'Cannot find PowerShell 7 executable.'
+    }
+
+    $RestartScript = Join-Path $env:TEMP 'OMP-AutoInstaller-Resume.ps1'
+
+    # Prefer copying the currently executing script.
+    if (
+        $PSCommandPath -and
+        (Test-Path -LiteralPath $PSCommandPath)
+    ) {
+        Copy-Item `
+            -LiteralPath $PSCommandPath `
+            -Destination $RestartScript `
+            -Force
+    }
+    else {
+        Write-Step 'Downloading installer for continuation...'
+
+        Invoke-WebRequest `
+            -Uri $InstallerUrl `
+            -OutFile $RestartScript `
+            -UseBasicParsing
+    }
+
+    if (-not (Test-Path $RestartScript)) {
+        throw 'Could not prepare installer continuation script.'
+    }
+
+    Write-Step (Get-Message 'RestartPS')
+
+    $Arguments = @(
+        '-NoLogo'
+        '-NoProfile'
+        '-ExecutionPolicy'
+        'Bypass'
+        '-File'
+        "`"$RestartScript`""
+        '-Language'
+        $Language
+    )
+
+    $Process = Start-Process `
+        -FilePath $PwshPath `
+        -ArgumentList $Arguments `
+        -Wait `
+        -PassThru
+
+    Remove-Item $RestartScript -Force -ErrorAction SilentlyContinue
+
+    if ($Process.ExitCode -ne 0) {
+        throw "Resumed installer failed with exit code $($Process.ExitCode)."
+    }
+
+    exit 0
+}
+
+# ============================================================
+# INSTALL OH MY POSH
+# ============================================================
+
+function Refresh-ProcessPath {
+
+    $MachinePath = [Environment]::GetEnvironmentVariable('PATH', 'Machine')
+    $UserPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
+
+    $env:PATH = "$MachinePath;$UserPath"
+}
 
 function Install-OhMyPosh {
 
-    Write-Step (Get-Text 'OMP')
+    Write-Step (Get-Message 'OMP')
 
     $Command = Get-Command oh-my-posh.exe -ErrorAction SilentlyContinue
 
     if ($Command) {
-        Write-Success (Get-Text 'OMPDone')
+        Write-OK (Get-Message 'OMPOK')
         return
     }
 
     $Winget = Get-Command winget.exe -ErrorAction SilentlyContinue
 
     if (-not $Winget) {
-        throw 'WinGet is unavailable. Install Microsoft App Installer first.'
+        throw 'WinGet is unavailable. Install Microsoft App Installer and run the installer again.'
     }
 
-    Write-Step (Get-Text 'OMPInstall')
+    Write-Step (Get-Message 'OMPInstall')
 
     $Process = Start-Process `
         -FilePath $Winget.Source `
         -ArgumentList @(
-            'install',
-            '--id',
-            'JanDeDobbeleer.OhMyPosh',
-            '--exact',
-            '--source',
-            'winget',
-            '--silent',
-            '--accept-package-agreements',
+            'install'
+            '--id'
+            'JanDeDobbeleer.OhMyPosh'
+            '--exact'
+            '--source'
+            'winget'
+            '--silent'
+            '--accept-package-agreements'
             '--accept-source-agreements'
         ) `
         -Wait `
         -PassThru
 
     if ($Process.ExitCode -ne 0) {
-        throw "Oh My Posh installation failed. WinGet exit code: $($Process.ExitCode)"
+        throw "WinGet installation of Oh My Posh failed. Exit code: $($Process.ExitCode)"
     }
 
-    # Refresh PATH in current process.
-    $env:PATH = [Environment]::GetEnvironmentVariable('PATH', 'Machine') +
-        ';' +
-        [Environment]::GetEnvironmentVariable('PATH', 'User')
+    Refresh-ProcessPath
 
     $Command = Get-Command oh-my-posh.exe -ErrorAction SilentlyContinue
 
@@ -426,61 +583,70 @@ function Install-OhMyPosh {
     }
 
     if (-not (Get-Command oh-my-posh.exe -ErrorAction SilentlyContinue)) {
-        throw 'Oh My Posh was installed but executable could not be located.'
+        throw 'Oh My Posh installation reported success but executable is missing from PATH.'
     }
 
-    Write-Success (Get-Text 'OMPDone')
+    Write-OK (Get-Message 'OMPOK')
 }
 
 # ============================================================
-# TERMINAL ICONS
+# INSTALL TERMINAL-ICONS
 # ============================================================
 
 function Install-TerminalIcons {
 
-    Write-Step (Get-Text 'Module')
+    Write-Step (Get-Message 'Module')
 
-    $Loaded = $false
-
+    # First try importing the existing module.
     try {
+
         Import-Module Terminal-Icons -Force -ErrorAction Stop
-        $Loaded = $true
+
+        if (Get-Command Format-TerminalIcons -ErrorAction SilentlyContinue) {
+            Write-OK (Get-Message 'ModuleOK')
+            return
+        }
     }
     catch {
-        Write-WarningMessage 'Existing Terminal-Icons installation cannot be imported.'
+        Write-Warn "Existing Terminal-Icons import failed: $($_.Exception.Message)"
     }
 
-    if ($Loaded) {
-        Write-Success (Get-Text 'ModuleDone')
-        return
-    }
+    Write-Step (Get-Message 'ModuleInstall')
 
-    Write-Step (Get-Text 'ModuleInstall')
-
-    # Ensure NuGet provider exists.
+    # Install NuGet provider if needed.
     if (-not (Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue)) {
 
         Install-PackageProvider `
             -Name NuGet `
             -MinimumVersion 2.8.5.201 `
-            -Force `
-            -Scope CurrentUser | Out-Null
+            -Scope CurrentUser `
+            -Force | Out-Null
     }
 
-    # Ensure PSGallery is available.
-    $Gallery = Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue
-
-    if (-not $Gallery) {
+    # Ensure PSGallery exists.
+    if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) {
         Register-PSRepository -Default
     }
 
-    Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+    Set-PSRepository `
+        -Name PSGallery `
+        -InstallationPolicy Trusted
 
-    # Remove broken user installation only.
-    $UserModulePath = Join-Path $HOME 'Documents\PowerShell\Modules\Terminal-Icons'
+    # Preserve old installation instead of deleting it.
+    $UserModuleDirectory = Join-Path $HOME 'Documents\PowerShell\Modules\Terminal-Icons'
 
-    if (Test-Path $UserModulePath) {
-        Remove-Item $UserModulePath -Recurse -Force
+    if (Test-Path $UserModuleDirectory) {
+
+        $BackupName = 'Terminal-Icons.backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+
+        $BackupPath = Join-Path (Split-Path $UserModuleDirectory) $BackupName
+
+        Write-Warn 'Backing up existing Terminal-Icons installation.'
+
+        Move-Item `
+            -LiteralPath $UserModuleDirectory `
+            -Destination $BackupPath `
+            -Force
     }
 
     Install-Module `
@@ -493,72 +659,95 @@ function Install-TerminalIcons {
     Import-Module Terminal-Icons -Force -ErrorAction Stop
 
     if (-not (Get-Command Format-TerminalIcons -ErrorAction SilentlyContinue)) {
-        throw 'Terminal-Icons imported but its expected command is unavailable.'
+        throw 'Terminal-Icons installed but Format-TerminalIcons command is missing.'
     }
 
-    Write-Success (Get-Text 'ModuleDone')
+    Write-OK (Get-Message 'ModuleOK')
 }
 
 # ============================================================
-# THEME
+# INSTALL THEME
 # ============================================================
 
 function Install-Theme {
 
-    Write-Step (Get-Text 'Theme')
+    Write-Step (Get-Message 'Theme')
 
     if (-not (Test-Path $ThemeDirectory)) {
-        New-Item -ItemType Directory -Path $ThemeDirectory -Force | Out-Null
+        New-Item `
+            -ItemType Directory `
+            -Path $ThemeDirectory `
+            -Force | Out-Null
     }
 
-    $TemporaryTheme = "$ThemePath.download"
+    $TemporaryPath = "$ThemePath.download"
 
     Invoke-WebRequest `
         -Uri $ThemeUrl `
-        -OutFile $TemporaryTheme `
-        -UseBasicParsing
+        -OutFile $TemporaryPath `
+        -UseBasicParsing `
+        -TimeoutSec 60
 
-    if (
-        -not (Test-Path $TemporaryTheme) -or
-        (Get-Item $TemporaryTheme).Length -lt 100
-    ) {
-        throw 'Theme download failed or file is incomplete.'
+    if (-not (Test-Path $TemporaryPath)) {
+        throw 'Theme file was not downloaded.'
     }
 
-    # Validate JSON before replacing existing theme.
-    $ThemeContent = Get-Content $TemporaryTheme -Raw
-    $null = ConvertFrom-Json $ThemeContent -ErrorAction Stop
+    $ThemeContent = Get-Content $TemporaryPath -Raw
 
-    Move-Item -LiteralPath $TemporaryTheme -Destination $ThemePath -Force
+    if ($ThemeContent.Length -lt 100) {
+        throw 'Downloaded theme is unexpectedly small.'
+    }
 
-    Write-Success 'Theme downloaded and validated.'
+    try {
+        $null = ConvertFrom-Json $ThemeContent -ErrorAction Stop
+    }
+    catch {
+        Remove-Item $TemporaryPath -Force -ErrorAction SilentlyContinue
+        throw "Theme JSON validation failed: $($_.Exception.Message)"
+    }
+
+    Move-Item `
+        -LiteralPath $TemporaryPath `
+        -Destination $ThemePath `
+        -Force
+
+    Write-OK (Get-Message 'ThemeOK')
 }
 
 # ============================================================
-# PROFILE BACKUP AND REPAIR
+# PROFILE CONFIGURATION
 # ============================================================
 
 function Configure-Profile {
 
-    Write-Step (Get-Text 'Profile')
+    Write-Step (Get-Message 'Profile')
 
     $ProfileDirectory = Split-Path $ProfilePath
 
     if (-not (Test-Path $ProfileDirectory)) {
-        New-Item -ItemType Directory -Path $ProfileDirectory -Force | Out-Null
+        New-Item `
+            -ItemType Directory `
+            -Path $ProfileDirectory `
+            -Force | Out-Null
     }
 
     if (-not (Test-Path $ProfilePath)) {
-        New-Item -ItemType File -Path $ProfilePath -Force | Out-Null
+        New-Item `
+            -ItemType File `
+            -Path $ProfilePath `
+            -Force | Out-Null
     }
 
     $Timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
     $BackupPath = "$ProfilePath.backup-$Timestamp"
 
-    Copy-Item -LiteralPath $ProfilePath -Destination $BackupPath -Force
+    Copy-Item `
+        -LiteralPath $ProfilePath `
+        -Destination $BackupPath `
+        -Force
 
-    Write-Success (Get-Text 'Backup')
+    Write-OK (Get-Message 'Backup')
 
     $ProfileContent = Get-Content $ProfilePath -Raw
 
@@ -567,139 +756,180 @@ function Configure-Profile {
     }
 
     # Remove previous installer-managed block.
-    $ManagedPattern = '(?s)# >>> OMP-AUTOINSTALLER START >>>.*?# <<< OMP-AUTOINSTALLER END <<<'
-
     $ProfileContent = [regex]::Replace(
         $ProfileContent,
-        $ManagedPattern,
+        '(?s)# >>> OMP-AUTOINSTALLER START >>>.*?# <<< OMP-AUTOINSTALLER END <<<',
         ''
     )
 
-    # Remove old Terminal-Icons lazy loader.
-    $LazyPattern = '(?s)### TERMINAL-ICONS LAZY LOAD ###.*?### TERMINAL-ICONS LAZY LOAD END ###'
-
+    # Remove the old custom lazy loader.
     $ProfileContent = [regex]::Replace(
         $ProfileContent,
-        $LazyPattern,
+        '(?s)### TERMINAL-ICONS LAZY LOAD ###.*?### TERMINAL-ICONS LAZY LOAD END ###',
         ''
     )
 
-    # Remove previous direct Terminal-Icons imports.
+    # Remove old OMP configuration block.
     $ProfileContent = [regex]::Replace(
         $ProfileContent,
-        '(?m)^\s*Import-Module\s+Terminal-Icons.*(?:\r?\n|$)',
+        '(?s)### OMP CONFIG START ###.*?### OMP CONFIG END ###',
         ''
     )
 
-    $ManagedBlock = @"
+    # Remove direct old Terminal-Icons imports.
+    $ProfileContent = [regex]::Replace(
+        $ProfileContent,
+        '(?m)^\s*Import-Module\s+Terminal-Icons\b.*(?:\r?\n|$)',
+        ''
+    )
 
-$StartMarker
+    # Escape single quotes in file path.
+    $SafeThemePath = $ThemePath.Replace("'", "''")
+
+    $ManagedBlock = @'
+
+# >>> OMP-AUTOINSTALLER START >>>
 
 # Terminal-Icons
 try {
     Import-Module Terminal-Icons -ErrorAction Stop
 }
 catch {
-    Write-Warning "Terminal-Icons could not be loaded: `$(`$_.Exception.Message)"
+    Write-Warning "Terminal-Icons could not be loaded: $($_.Exception.Message)"
 }
 
 # Oh My Posh
-`$ompConfig = "$ThemePath"
+$ompConfig = '__THEME_PATH__'
 
 if (Get-Command oh-my-posh.exe -ErrorAction SilentlyContinue) {
-    if (Test-Path -LiteralPath `$ompConfig) {
-        oh-my-posh init pwsh --config `$ompConfig | Invoke-Expression
+    if (Test-Path -LiteralPath $ompConfig) {
+        oh-my-posh init pwsh --config $ompConfig | Invoke-Expression
     }
 }
 
-$EndMarker
+# <<< OMP-AUTOINSTALLER END <<<
 
-"@
+'@
 
-    $NewContent = $ProfileContent.TrimEnd() + "`r`n" + $ManagedBlock
+    $ManagedBlock = $ManagedBlock.Replace('__THEME_PATH__', $SafeThemePath)
+
+    $NewContent = $ProfileContent.TrimEnd() + "`r`n`r`n" + $ManagedBlock
 
     Set-Content `
         -LiteralPath $ProfilePath `
         -Value $NewContent `
         -Encoding UTF8
 
-    Write-Success 'PowerShell profile updated.'
+    # Check profile syntax without executing it.
+    $Tokens = $null
+    $ParseErrors = $null
+
+    $null = [System.Management.Automation.Language.Parser]::ParseFile(
+        $ProfilePath,
+        [ref]$Tokens,
+        [ref]$ParseErrors
+    )
+
+    if ($ParseErrors.Count -gt 0) {
+        $Details = ($ParseErrors | ForEach-Object { $_.Message }) -join '; '
+        throw "PowerShell profile contains syntax errors: $Details"
+    }
+
+    Write-OK (Get-Message 'ProfileOK')
 }
 
 # ============================================================
-# VERIFICATION
+# FINAL VERIFICATION
 # ============================================================
 
 function Test-Installation {
 
-    Write-Title 'INSTALLATION VERIFICATION'
+    Write-Title (Get-Message 'Verify')
 
     $Failed = $false
 
-    # PowerShell
+    # PowerShell version.
     if ($PSVersionTable.PSVersion.Major -ge 7) {
-        Write-Success "PowerShell $($PSVersionTable.PSVersion)"
+        Write-OK "PowerShell $($PSVersionTable.PSVersion)"
     }
     else {
-        Write-Failure 'PowerShell version is lower than 7.'
+        Write-Err 'PowerShell 7 not detected.'
         $Failed = $true
     }
 
-    # Oh My Posh
-    if (Get-Command oh-my-posh.exe -ErrorAction SilentlyContinue) {
-        Write-Success 'Oh My Posh executable found.'
+    # Oh My Posh.
+    $OMP = Get-Command oh-my-posh.exe -ErrorAction SilentlyContinue
+
+    if ($OMP) {
+        Write-OK 'Oh My Posh executable found.'
 
         try {
-            $VersionOutput = & oh-my-posh.exe version 2>&1
-            Write-Host "       $VersionOutput" -ForegroundColor Gray
+            $OMPVersion = & $OMP.Source version 2>&1
+            Write-Host "       $OMPVersion" -ForegroundColor Gray
         }
         catch {
-            Write-WarningMessage 'Could not read Oh My Posh version.'
+            Write-Warn 'Could not read Oh My Posh version.'
         }
     }
     else {
-        Write-Failure 'Oh My Posh executable missing.'
+        Write-Err 'Oh My Posh executable not found.'
         $Failed = $true
     }
 
-    # Terminal Icons
+    # Terminal-Icons.
     try {
         Import-Module Terminal-Icons -Force -ErrorAction Stop
 
         if (Get-Command Format-TerminalIcons -ErrorAction SilentlyContinue) {
-            Write-Success 'Terminal-Icons imported successfully.'
+            Write-OK 'Terminal-Icons import verified.'
         }
         else {
-            throw 'Expected command not found.'
+            throw 'Format-TerminalIcons command not found.'
         }
     }
     catch {
-        Write-Failure "Terminal-Icons error: $($_.Exception.Message)"
+        Write-Err "Terminal-Icons: $($_.Exception.Message)"
         $Failed = $true
     }
 
-    # Theme
+    # Theme.
     if (Test-Path $ThemePath) {
         try {
-            $null = ConvertFrom-Json (Get-Content $ThemePath -Raw)
-            Write-Success 'Theme JSON valid.'
+            $null = ConvertFrom-Json (Get-Content $ThemePath -Raw) -ErrorAction Stop
+            Write-OK 'Theme JSON valid.'
         }
         catch {
-            Write-Failure 'Theme JSON is invalid.'
+            Write-Err 'Theme JSON invalid.'
             $Failed = $true
         }
     }
     else {
-        Write-Failure 'Theme file missing.'
+        Write-Err 'Theme file missing.'
         $Failed = $true
     }
 
-    # Profile
+    # Profile syntax.
     if (Test-Path $ProfilePath) {
-        Write-Success "Profile found: $ProfilePath"
+
+        $Tokens = $null
+        $ParseErrors = $null
+
+        $null = [System.Management.Automation.Language.Parser]::ParseFile(
+            $ProfilePath,
+            [ref]$Tokens,
+            [ref]$ParseErrors
+        )
+
+        if ($ParseErrors.Count -eq 0) {
+            Write-OK 'Profile syntax valid.'
+        }
+        else {
+            Write-Err 'Profile contains syntax errors.'
+            $Failed = $true
+        }
     }
     else {
-        Write-Failure 'PowerShell profile missing.'
+        Write-Err 'Profile missing.'
         $Failed = $true
     }
 
@@ -712,38 +942,30 @@ function Test-Installation {
 
 try {
 
-    $Language = Select-Language
+    Write-Title (Get-Message 'Title')
 
-    Write-Title (Get-Text 'Title')
+    Write-Host "$(Get-Message 'Version'): $ScriptVersion" -ForegroundColor DarkGray
+    Write-Host "PowerShell: $($PSVersionTable.PSVersion)" -ForegroundColor DarkGray
 
-    Write-Step (Get-Text 'Checking')
+    Write-Step (Get-Message 'Checking')
 
-    # Bootstrap PowerShell 7 if necessary.
+    if (-not (Test-Internet)) {
+        throw 'Internet connection is required.'
+    }
+
+    # PowerShell 7 bootstrap.
     if ($PSVersionTable.PSVersion.Major -lt 7) {
 
-        Write-WarningMessage 'Windows PowerShell 5.1 detected.'
+        Write-Warn (Get-Message 'OldPS')
 
-        if (-not (Test-InternetConnection)) {
-            throw 'Internet connection is required to install PowerShell 7.'
-        }
-
-        $PwshPath = Install-PowerShell7
+        $null = Install-PowerShell7
 
         Restart-InPowerShell7
     }
 
-    Write-Success (Get-Text 'PS7')
+    Write-OK (Get-Message 'PSOK')
 
-    # Make sure execution is happening in PowerShell 7.
-    if ($PSVersionTable.PSVersion.Major -lt 7) {
-        throw 'PowerShell 7 bootstrap failed.'
-    }
-
-    if (-not (Test-InternetConnection)) {
-        throw 'Internet connection is required.'
-    }
-
-    # Install components.
+    # Install required components.
     Install-OhMyPosh
 
     Install-TerminalIcons
@@ -752,42 +974,41 @@ try {
 
     Configure-Profile
 
-    # Final verification.
-    $Result = Test-Installation
+    # Verify everything.
+    $InstallationOK = Test-Installation
 
-    if (-not $Result) {
+    if (-not $InstallationOK) {
         throw 'One or more installation checks failed.'
     }
 
-    Write-Title (Get-Text 'Done')
+    Write-Title (Get-Message 'Done')
 
-    Write-Host 'Installation summary:' -ForegroundColor Cyan
-    Write-Host " PowerShell:    $($PSVersionTable.PSVersion)"
-    Write-Host ' Oh My Posh:    Installed'
-    Write-Host ' Terminal-Icons: Installed'
-    Write-Host " Theme:         $ThemeName"
-    Write-Host " Profile:       $ProfilePath"
+    Write-Host "PowerShell:     $($PSVersionTable.PSVersion)" -ForegroundColor Green
+    Write-Host 'Oh My Posh:     Installed' -ForegroundColor Green
+    Write-Host 'Terminal-Icons: Installed' -ForegroundColor Green
+    Write-Host "Theme:          $ThemeName" -ForegroundColor Green
+    Write-Host "Profile:        $ProfilePath" -ForegroundColor Green
 
     Write-Host ''
-    Write-Success 'Restart PowerShell to load the new profile.'
-    Write-Host ''
+    Write-OK (Get-Message 'RestartTerminal')
 
     Pause-Installer
-
 }
 catch {
 
     Write-Host ''
-    Write-Title (Get-Text 'Error')
+    Write-Title (Get-Message 'Error')
 
-    Write-Failure $_.Exception.Message
+    Write-Err $_.Exception.Message
 
     Write-Host ''
-    Write-Host 'Detailed error:' -ForegroundColor Yellow
+    Write-Host 'Detailed error information:' -ForegroundColor Yellow
 
     $_ | Format-List * -Force
 
     if ($_.ScriptStackTrace) {
+        Write-Host ''
+        Write-Host 'Stack trace:' -ForegroundColor DarkGray
         Write-Host $_.ScriptStackTrace -ForegroundColor DarkGray
     }
 
